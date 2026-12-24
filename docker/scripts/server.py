@@ -5,6 +5,7 @@ import statistics as stats
 
 from influxdb import InfluxDBClient
 from flask import Flask, render_template, abort, request
+from werkzeug.serving import WSGIRequestHandler
 
 SKIP_OUTLIER_DETECTION = "/water_tank/SKIP_OUTLIER_DETECTION"
 
@@ -12,6 +13,18 @@ client = InfluxDBClient(host='influxdb', port=8086, username='admin', password='
 client.switch_database('devices')
 
 app = Flask(__name__)
+
+
+class BoardRequestHandler(WSGIRequestHandler):
+    """The boards identify themselves with a "device_id" header. Werkzeug drops headers
+    with an underscore, so that one is put back."""
+
+    def make_environ(self):
+        environ = super().make_environ()
+        device = self.headers.get("device_id")
+        if device:
+            environ["HTTP_DEVICE_ID"] = device
+        return environ
 
 def log(board, message):
     from datetime import datetime
@@ -72,6 +85,9 @@ def add(value):
     for i in request.headers.keys():
         print(f"key: {i}")
     print(f"adding {id}:{value}")
+    # any error status makes the board keep the reading and send it again
+    if not id:
+        return "Missing device_id", 400
     try:
         timestamp, value = value.split(":")
         int_timestamp = int(timestamp) * 1000000000
@@ -92,8 +108,9 @@ def add(value):
         ]
         client.write_points(body)
         return f"The value {value} has been gladly added"
-    except:
-        return f"Error adding {value}"
+    except Exception as error:
+        print(f"error adding {id}:{value}: {error!r}", flush=True)
+        return f"Error adding {value}", 500
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=8889, threaded=True)
+    app.run(host="0.0.0.0", port=8889, threaded=True, request_handler=BoardRequestHandler)
