@@ -35,6 +35,9 @@
 
 #define FLUSH_BATCH_SIZE 50
 
+// Booted without WiFi there is no time, so no reading can be stored: retry from scratch after this
+#define RESTART_WITHOUT_TIME_MS (15UL * 60UL * 1000UL)
+
 #define REC_NEVER_USED 0
 #define REC_IN_USE 1
 #define REC_FLUSHED 2
@@ -574,12 +577,15 @@ void dumpEEPROM(){
     n = 10;
   }
 
+  // the answer is built on the stack, which is only 4 KB
+  n = constrain(n, 1, 100);
+
   if ( n*12 > freeRAM) {
      restServer.send(200, "text/plain", "Not enough free RAM. Try to request less positions\n");
      return;
   }
 
-  char buffer[n*12];
+  char buffer[n*12 + 64];  // room for the header line
 
   if ( usingDefault ){
     sprintf(buffer, "'n' hasn't been specified. Defaulting to 10\n\n");
@@ -634,15 +640,17 @@ void readConfigFile(){
         Serial.println("opened config file");
         size_t size = configFile.size();
         // Allocate a buffer to store contents of the file.
-        std::unique_ptr<char[]> buf(new char[size]);
+        std::unique_ptr<char[]> buf(new char[size + 1]);
 
         configFile.readBytes(buf.get(), size);
+        buf[size] = '\0';
         DynamicJsonBuffer jsonBuffer;
         JsonObject& json = jsonBuffer.parseObject(buf.get());
         json.printTo(Serial);
         if (json.success()) {
           Serial.println("\nparsed json");
-          strcpy(server, json["server"]);
+          const char* saved = json["server"];
+          strlcpy(server, saved ? saved : "", sizeof(server));
         } else {
           Serial.println("failed to load json config");
         }
@@ -702,6 +710,14 @@ void checkConnection()  {
       }
 
     }
+
+    if (WiFi.status() == WL_CONNECTED) {
+      snprintf(app->IP, sizeof(app->IP), "%s", WiFi.localIP().toString().c_str());
+    }
+    else if (!app->getEpochSeconds() && millis() > RESTART_WITHOUT_TIME_MS) {
+      Serial.println("No WiFi and no time since boot. Restarting");
+      ESP.restart();
+    }
 }
 
 void isTimeToReset(){
@@ -744,6 +760,7 @@ void scan_networks() {
   char *buffer = new char[1024];
   int n = WiFi.scanNetworks();
   char *connected = NULL;
+  buffer[0] = '\0';
 
   if (n == 0) {
     Serial.println("no networks found");
@@ -758,7 +775,7 @@ void scan_networks() {
         connected = " ";
       }
     
-      sprintf(buffer + strlen(buffer), "%d [%s] %-32s dBM %d (%d%%)\n", 
+      snprintf(buffer + strlen(buffer), 1024 - strlen(buffer), "%d [%s] %-32s dBM %d (%d%%)\n", 
                                        i+1,
                                        connected, 
                                        WiFi.SSID(i).c_str(), 
@@ -835,7 +852,7 @@ int dBmtoPercentage(int dBm)
 void help() {
     // this buffer is bigger 
     char *buffer = new char[1024];
-    sprintf(buffer, "TLM (Tank Level Monitor) %s\n"
+    snprintf(buffer, 1024, "TLM (Tank Level Monitor) %s\n"
                     "----------------------------------------------------------------\n"
                     "\n"
                     "help: API help\n"
@@ -954,13 +971,8 @@ void setup() {
   app->wifiManager->setSaveConfigCallback(saveConfigCallback);
   app->wifiManager->addParameter(&pserver);
 
-  while (WiFi.status() != WL_CONNECTED) {
-    app->startWiFiManager();
-    delay(1000);
-    Serial.println("Connecting to WiFi...");
-  }
-  
-  Serial.println("Connected to WiFi");
+  // Only one attempt: if it fails the loop starts anyway and checkConnection() keeps trying
+  app->startWiFiManager();
 
   strcpy(server, pserver.getValue());
 
@@ -989,6 +1001,8 @@ void setup() {
     configFile.close();
     //end save
   }
+
+  ArduinoOTA.begin();
 
   // Set server routing
   restServerRouting();

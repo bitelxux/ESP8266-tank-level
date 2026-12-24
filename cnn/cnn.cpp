@@ -15,8 +15,8 @@ Log::Log(App* app, const char* ID, const char* server){
 }
 
 void Log::log(char *msg){
-    char buffer[100];
-    sprintf(buffer, "%s/log/[%s] %s", this->server, this->ID, msg);
+    char buffer[200];
+    snprintf(buffer, sizeof(buffer), "%s/log/[%s] %s", this->server, this->ID, msg);
     //Serial.println(buffer);
     String toSend = buffer;
     toSend.replace(" ", "%20");
@@ -35,6 +35,7 @@ App::App(const char* ID, const char* log_server){
     this->SSID = SSID;
     this->password = password;
     this->timers = NULL;
+    this->IP[0] = '\0';
     this->logger = new Log(this, this->ID, this->log_server);
 
     this->addTimer(60000, &App::imAlive, "imAlive");
@@ -53,9 +54,7 @@ App::App(const char* ID, const char* log_server){
 void App::startWiFiManager(){
   //this->wifiManager->resetSettings();
 
-  char passwd[20];
-
-  strcpy(passwd, this->wifiManager->getWiFiPass().c_str());
+  String passwd = this->wifiManager->getWiFiPass();  // up to 63 characters
   
   Serial.print("SSID is [");
   Serial.print(WiFi.SSID());
@@ -93,8 +92,9 @@ void App::startWiFiManager(){
 
   if (WiFi.SSID() == ""){
     Serial.println("Starting ArduinoOTA");
+    // do not wait in the portal forever: after a power cut the router may just be slow
+    this->wifiManager->setConfigPortalTimeout(180);
     this->wifiManager->autoConnect("TankLevel");
-    ArduinoOTA.begin();
   }
   else {
     Serial.println("Wifi manager not starting");
@@ -282,7 +282,7 @@ String App::get(String what){
 void App::debug(char* level, unsigned short int channels, char* message){
 
   char new_buffer[100];
-  sprintf(new_buffer, "[%s] %s", level, message);
+  snprintf(new_buffer, sizeof(new_buffer), "[%s] %s", level, message);
 
   if (channels & DEBUG_SERIAL || channels & DEBUG_ALL){
     Serial.println(new_buffer);

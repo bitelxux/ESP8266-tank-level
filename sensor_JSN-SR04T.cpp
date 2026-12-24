@@ -120,35 +120,42 @@ int SR04T_sensor::readSensor_mode2(){
      this->sensor->read();
    }
 
-   delay(20);
-
-   if (this->sensor->available() > 0){
-       delay(4);
-    
-       if (this->sensor->read() == 0xFF){
-          dataBuffer[0] = 0xFF;
-          for (int i=1; i<4; i++){
-            dataBuffer[i] = this->sensor->read();
-          }
-       }
-    
-       //sprintf(buffer, "lectura: %02X,%02X,%02X,%02X", dataBuffer[0], dataBuffer[1], dataBuffer[2], dataBuffer[3]);
-       //app->log(buffer);
-    
-       CS = dataBuffer[0] + dataBuffer[1] + dataBuffer[2];
-    
-       if (dataBuffer[3] == CS){
-         distance = (dataBuffer[1] << 8) + dataBuffer[2];
-         //sprintf(buffer, "lectura: %d", distance);
-         //app->log(buffer);
-         return mobileAverage(distance);
-       }
-       else{
-         sprintf(buffer, "CS Error: %02X,%02X,%02X,%02X", dataBuffer[0], dataBuffer[1], dataBuffer[2], dataBuffer[3]);
-         this->app->log(buffer);
-         return -1;
-       }
+   // wait for the header of a new frame, then for its other three bytes
+   unsigned long start = millis();
+   bool header = false;
+   while (!header && millis() - start < 150){
+     header = this->sensor->read() == 0xFF;
+     delay(1);
    }
+
+   start = millis();
+   while (header && this->sensor->available() < 3 && millis() - start < 20){
+     delay(1);
+   }
+
+   if (!header || this->sensor->available() < 3){
+     return -1;
+   }
+
+   dataBuffer[0] = 0xFF;
+   for (int i=1; i<4; i++){
+     dataBuffer[i] = this->sensor->read();
+   }
+
+   //sprintf(buffer, "lectura: %02X,%02X,%02X,%02X", dataBuffer[0], dataBuffer[1], dataBuffer[2], dataBuffer[3]);
+   //app->log(buffer);
+
+   CS = dataBuffer[0] + dataBuffer[1] + dataBuffer[2];
+
+   if (dataBuffer[3] == CS){
+     distance = (dataBuffer[1] << 8) + dataBuffer[2];
+     //sprintf(buffer, "lectura: %d", distance);
+     //app->log(buffer);
+     return mobileAverage(distance);
+   }
+
+   sprintf(buffer, "CS Error: %02X,%02X,%02X,%02X", dataBuffer[0], dataBuffer[1], dataBuffer[2], dataBuffer[3]);
+   this->app->log(buffer);
    return -1;
 }
 
