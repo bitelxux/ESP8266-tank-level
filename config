@@ -1,3 +1,3 @@
 BOARD_ID=tank.Z
-# vera assisted: warnings and server check fixed
-BUILD=277
+# vera assisted: memory leaks fixed
+BUILD=278

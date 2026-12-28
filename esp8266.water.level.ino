@@ -12,8 +12,8 @@
 #pragma pack(push, 1)
 
 #define BOARD_ID "tank.Z"
-// vera assisted: build 277, warnings and server check fixed
-#define VERSION "20261228.277"
+// vera assisted: build 278, memory leaks fixed
+#define VERSION "20261228.278"
 
 //EEPROM
 #define EEPROM_SIZE 4096
@@ -802,6 +802,7 @@ void scan_networks() {
     }
   }
   restServer.send(200, "text/plain", buffer);
+  delete[] buffer; // vera assisted: it was never freed, 1 KB lost on every call
 }
 
 void get_readings() {
@@ -821,7 +822,9 @@ void version() {
 }
 
 void uptime() {
-    sprintf(buffer, "%s\n", millis_to_human(millis()));
+    char *text = millis_to_human(millis());
+    sprintf(buffer, "%s\n", text);
+    delete[] text; // vera assisted: it was never freed, 100 bytes lost on every call
     restServer.send(200, "text/plain", buffer);
 }
 
@@ -892,6 +895,7 @@ void help() {
                     "warnings/clear: clear current warnings\n\n", VERSION
             );
     restServer.send(200, "text/plain", buffer);
+    delete[] buffer; // vera assisted: it was never freed, 1 KB lost on every call
 }
 
 // vera assisted: show the configuration and optionally change the server (/config?server=<ip>)
