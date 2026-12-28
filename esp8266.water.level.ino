@@ -12,7 +12,8 @@
 #pragma pack(push, 1)
 
 #define BOARD_ID "tank.Z"
-#define VERSION "20231227.272"
+// vera assisted: build 275, the one with the /config endpoint
+#define VERSION "20261228.275"
 
 //EEPROM
 #define EEPROM_SIZE 4096
@@ -856,6 +857,7 @@ void help() {
                     "----------------------------------------------------------------\n"
                     "\n"
                     "help: API help\n"
+                    "config[?server=<ip>]: shows the configuration, sets the server\n" // vera assisted
                     "helloWorld: json payload test\n"
                     "boardID: gets board's ID\n"
                     "version: build version\n"
@@ -875,6 +877,43 @@ void help() {
     restServer.send(200, "text/plain", buffer);
 }
 
+// vera assisted: show the configuration and optionally change the server (/config?server=<ip>)
+void config_endpoint() {
+  String note = "";
+  if (restServer.hasArg("server")) {
+    String value = restServer.arg("server");
+    IPAddress parsed;
+    if (value.length() < sizeof(server) && parsed.fromString(value)) {
+      strlcpy(server, value.c_str(), sizeof(server));
+      sprintf(log_server, "http://%s:8888", server);
+      sprintf(baseURL, "http://%s:8889", server);
+      DynamicJsonBuffer jsonBuffer;
+      JsonObject& json = jsonBuffer.createObject();
+      json["server"] = server;
+      File configFile = SPIFFS.open("/config.json", "w");
+      if (configFile) {
+        json.printTo(configFile);
+        configFile.close();
+        note = "server saved\n";
+      } else {
+        note = "server changed, but it could NOT be saved\n";
+      }
+    } else {
+      restServer.send(400, "text/plain", "invalid IP address\n");
+      return;
+    }
+  }
+  String out = note;
+  out += String("version: ") + VERSION + "\n";
+  out += String("server: ") + server + "\n";
+  out += String("app_server: ") + baseURL + "\n";
+  out += String("log_server: ") + log_server + "\n";
+  out += "ssid: " + WiFi.SSID() + "\n";
+  out += "ip: " + WiFi.localIP().toString() + "\n";
+  out += "rssi: " + String(WiFi.RSSI()) + "\n";
+  restServer.send(200, "text/plain", out);
+}
+
 // Define routing
 void restServerRouting() {
     restServer.on("/", HTTP_GET, []() {
@@ -882,6 +921,7 @@ void restServerRouting() {
             F("Welcome to the REST Web Server"));
     });
     restServer.on(F("/help"), HTTP_GET, help);
+    restServer.on(F("/config"), HTTP_GET, config_endpoint); // vera assisted
     restServer.on(F("/helloWorld"), HTTP_GET, getHelloWord);
     restServer.on(F("/boardID"), HTTP_GET, boardID);
     restServer.on(F("/version"), HTTP_GET, version);
