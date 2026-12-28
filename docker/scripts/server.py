@@ -44,6 +44,12 @@ def main():
 def ping():
      return "pong"
 
+# vera assisted: a big jump is refused only until it repeats: that many readings in a row agreeing with each other
+# mean the level really changed (refill, long outage). Before, the filter stayed stuck on the old value for ever
+CONFIRM_READINGS = 3
+candidates = {}
+
+
 def is_outlier(device, new_value, timestamp):
 
     #TODO this is garbage. The whole outlier thing needs to be refactored to support different devices
@@ -62,7 +68,18 @@ def is_outlier(device, new_value, timestamp):
     readings = list(result.get_points(measurement=f"{device}"))
     values =  [reading['value'] for reading in readings]
 
-    outlier = values and abs(new_value - values[0]) > 200
+    outlier = bool(values) and abs(new_value - values[0]) > 200
+
+    if outlier:
+        # vera assisted: count the consecutive refused readings that agree with this one
+        last, seen = candidates.get(device, (None, 0))
+        seen = seen + 1 if last is not None and abs(new_value - last) <= 200 else 1
+        candidates[device] = (new_value, seen)
+        if seen >= CONFIRM_READINGS:
+            log(device, f"{new_value} confirmed by {seen} readings, accepted")
+            outlier = False
+    if not outlier:
+        candidates.pop(device, None)
 
     if outlier:
         log(device, f"{new_value} is an outlier")

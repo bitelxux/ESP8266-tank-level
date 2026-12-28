@@ -12,8 +12,8 @@
 #pragma pack(push, 1)
 
 #define BOARD_ID "tank.Z"
-// vera assisted: build 275, the one with the /config endpoint
-#define VERSION "20261228.275"
+// vera assisted: build 277, warnings and server check fixed
+#define VERSION "20261228.277"
 
 //EEPROM
 #define EEPROM_SIZE 4096
@@ -255,10 +255,27 @@ void initOLED(){
   delay(2000); // Pause for 2 seconds
 }
 
+// vera assisted: the display asks every second. Pinging that often kept the board busy, and frozen for seconds at a
+// time with the server down (no web, no OTA). The answer is now remembered.
+#define SERVER_CHECK_MS (30UL * 1000UL)
+bool serverAlive = false;
+unsigned long serverChecked = 0;
+
+// vera assisted: asks the server now
+bool checkServer(){
+    char url[40];
+    snprintf(url, sizeof(url), "%s/ping", baseURL);
+    serverAlive = app->send(url);
+    serverChecked = millis();
+    return serverAlive;
+}
+
+// vera assisted: last known state, refreshed when it is older than SERVER_CHECK_MS
 bool isServerAlive(){
-    sprintf(buffer, "%s/ping", baseURL);
-    //Serial.println(buffer);
-    return (app->send(buffer));
+    if (serverChecked == 0 || millis() - serverChecked > SERVER_CHECK_MS){
+        return checkServer();
+    }
+    return serverAlive;
 }
 
 void registerNewReading(){
@@ -325,7 +342,7 @@ void flushStoredData(){
   char buffer[100];
  
   // You have to start server.py at BASE_URL
-  if (!isServerAlive()){
+  if (!checkServer()){
     sprintf(buffer, "[FLUSH_STORED_DATA] Server doesn't respond. I'll try later.");
     app->log(buffer);
     return;
@@ -367,7 +384,7 @@ void flushStoredData(){
         sprintf(buffer, "[FLUSH_STORED_DATA] Error sending record [%d]", recNum);
         app->log(buffer);
         errors = true;
-        if (!isServerAlive()){
+        if (!checkServer()){
           sprintf(buffer, "[FLUSH_STORED_DATA] Server doesn't respond. I'll try later.");
           app->log(buffer);
           break;
@@ -434,11 +451,11 @@ void removeWarnings(){
 
 byte removeWarning(byte warning){
   byte warnings = readWarnings();
-  if (!(warnings && warning)){
+  if (!(warnings & warning)){ // vera assisted: bit test, && made any warning match
     // warning was not set. nothing to remove
     return warnings;
   }
-  warnings ^= warning;
+  warnings &= ~warning; // vera assisted: clear, never toggle
   EEPROM.write(WARNINGS_ADDRESS, warnings);
   EEPROM.commit();
   return warnings;

@@ -237,6 +237,8 @@ bool App::send(String what){
   HTTPClient http;
   //Serial.print("sending ");
   //Serial.println(what.c_str());
+  client.setTimeout(2000); // vera assisted: a dead server must not freeze the board (default is 5 s)
+  http.setTimeout(2000);
   http.begin(client, what.c_str());
   http.addHeader("Content-Type", "application/json");
   http.addHeader("device_id", this->ID);
