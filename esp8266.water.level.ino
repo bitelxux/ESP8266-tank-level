@@ -13,7 +13,7 @@
 
 #define BOARD_ID "tank.Z"
 // vera assisted: build 278, memory leaks fixed
-#define VERSION "20261228.278"
+#define VERSION "20261231.279"
 
 //EEPROM
 #define EEPROM_SIZE 4096
@@ -92,6 +92,77 @@ char buffer[200];
 
 // prototipes
 void flushStoredData();
+
+// vera assisted: readings waiting for the server now live in small files of the flash file system, which spreads
+// the wear and survives a power cut. Each file is deleted once all of it has been sent; nothing is rewritten.
+// The old EEPROM store stays as a fallback and whatever it holds is still sent.
+#define QUEUE_PREFIX "/q/"
+#define SEGMENT_RECORDS 200
+#define MAX_SEGMENTS 100            // 20000 readings, about two weeks at one a minute
+#define QUEUE_SPARE_BYTES 32768UL   // never fill the file system: the configuration lives there too
+typedef struct { uint32_t timestamp; uint16_t value; } Queued;
+long firstSegment = -1, lastSegment = -1;
+unsigned long queued = 0, sentOfFirst = 0;
+
+String segmentPath(long n){
+  return String(QUEUE_PREFIX) + String(n);
+}
+
+size_t segmentSize(long n){
+  File f = SPIFFS.open(segmentPath(n), "r");
+  if (!f) return 0;
+  size_t size = f.size();
+  f.close();
+  return size;
+}
+
+// what was left from before the restart
+void queueScan(){
+  firstSegment = lastSegment = -1;
+  queued = sentOfFirst = 0;
+  Dir dir = SPIFFS.openDir(QUEUE_PREFIX);
+  while (dir.next()){
+    long n = dir.fileName().substring(strlen(QUEUE_PREFIX)).toInt();
+    if (firstSegment < 0 || n < firstSegment) firstSegment = n;
+    if (n > lastSegment) lastSegment = n;
+    queued += dir.fileSize() / sizeof(Queued);
+  }
+}
+
+bool queueStore(uint32_t timestamp, uint16_t value){
+  FSInfo info;
+  if (!SPIFFS.info(info) || info.totalBytes - info.usedBytes < QUEUE_SPARE_BYTES) return false;
+  size_t size = lastSegment < 0 ? 0 : segmentSize(lastSegment);
+  // a new file when the last one is full, or was left with half a record by a power cut
+  if (lastSegment < 0 || size >= SEGMENT_RECORDS * sizeof(Queued) || size % sizeof(Queued)){
+    if (lastSegment >= 0 && lastSegment - firstSegment + 1 >= MAX_SEGMENTS) return false;
+    lastSegment++;
+    if (firstSegment < 0) firstSegment = lastSegment;
+  }
+  File f = SPIFFS.open(segmentPath(lastSegment), "a");
+  if (!f) return false;
+  Queued record = {timestamp, value};
+  bool ok = f.write((const uint8_t*)&record, sizeof(record)) == sizeof(record);
+  f.close();
+  if (ok) queued++;
+  return ok;
+}
+
+void queueDropFirst(){
+  SPIFFS.remove(segmentPath(firstSegment));
+  sentOfFirst = 0;
+  if (firstSegment >= lastSegment) firstSegment = lastSegment = -1;
+  else firstSegment++;
+  if (firstSegment < 0) queued = 0;
+}
+
+void queueClear(){
+  while (firstSegment >= 0) queueDropFirst();
+}
+
+unsigned long pendingReadings(){
+  return queued + readCounter();
+}
 void registerNewReading();
 
 ESP8266WebServer restServer(80);
@@ -223,7 +294,7 @@ void updateDisplay(){
   display.setCursor(46,18);            
   display.print(lastReading);
 
-  unsigned short int counter = readCounter();
+  unsigned long counter = pendingReadings();   // vera assisted
   display.setCursor(0,26);            
   display.print("Local: ");
   display.setCursor(46,26);            
@@ -316,7 +387,8 @@ void registerNewReading(){
     }
     else{
       drawStore();
-      counter = writeReading(now, litres);
+      // vera assisted: to the file queue; only if that fails, to the old EEPROM store
+      if (!queueStore(now, litres)) counter = writeReading(now, litres);
     }
         
   }
@@ -326,8 +398,43 @@ void registerNewReading(){
 
 }
 
+// Returns how many were sent. After a power cut the current file is sent again from its start: the server stores
+// each reading by its own time, so nothing is duplicated.
+unsigned short int queueFlush(){
+  unsigned short int sent = 0;
+  char url[100];
+  while (firstSegment >= 0 && sent < FLUSH_BATCH_SIZE){
+    File f = SPIFFS.open(segmentPath(firstSegment), "r");
+    if (!f){ queueDropFirst(); continue; }
+    unsigned long records = f.size() / sizeof(Queued);
+    Queued record;
+    f.seek(sentOfFirst * sizeof(Queued), SeekSet);
+    while (sentOfFirst < records && sent < FLUSH_BATCH_SIZE){
+      if (f.read((uint8_t*)&record, sizeof(record)) != sizeof(record)) break;
+      snprintf(url, sizeof(url), "%s/add/%u:%u", baseURL, record.timestamp, record.value);
+      if (!app->send(url)){ f.close(); return sent; }
+      drawSend();
+      sentOfFirst++;
+      sent++;
+      if (queued) queued--;
+      yield();
+    }
+    f.close();
+    if (sentOfFirst >= records) queueDropFirst();
+    else if (sent < FLUSH_BATCH_SIZE) break;
+  }
+  return sent;
+}
+
 void flushStoredData(){
 
+  if (firstSegment >= 0 && WiFi.status() == WL_CONNECTED && checkServer()){
+    char note[60];
+    snprintf(note, sizeof(note), "[QUEUE] %u sent, %lu left", queueFlush(), queued);
+    app->log(note);
+    removeWarning(WARNING_STORAGE_IS_FULL);
+    updateDisplay();
+  }
 
   Reading reading;  
   unsigned short int counter = readCounter();
@@ -621,6 +728,7 @@ void dumpEEPROM(){
 
 void resetEEPROM(){
   int t0 = millis();
+  queueClear();   // vera assisted: it clears the local readings, wherever they are
   for (int i=0; i < EEPROM_SIZE; i++){
     EEPROM.write(i, 0);
   }
@@ -708,25 +816,26 @@ ICACHE_RAM_ATTR void resetButtonPushed() {
 
 }
 
+// vera assisted: the SDK retries on its own; calling reconnect() every 30 s cut it off, and waiting here blocked
+// the board for a minute. Now: leave it alone, and after two minutes without wifi restart the radio only.
+#define WIFI_PATIENCE_MS (2UL * 60UL * 1000UL)
+unsigned long wifiDownSince = 0;
+
 void checkConnection()  {
-    if (WiFi.status() != WL_CONNECTED) {
-      Serial.println("Reconnecting to WiFi...");
-      WiFi.reconnect();
-      
-      int t = millis();
-      
-      while (millis() - t < 60000 && WiFi.status() != WL_CONNECTED){
-        delay(2000);
-        Serial.println("Reconnecting to WiFi...");
-      }
-
-      if (WiFi.status() == WL_CONNECTED){
-        Serial.println("WiFi reconnected!");
-      }
-      else {
-        Serial.println("Failed to reconnect to WiFi");
-      }
-
+    if (WiFi.status() == WL_CONNECTED) {
+      wifiDownSince = 0;
+    }
+    else if (!wifiDownSince) {
+      wifiDownSince = millis() ? millis() : 1;
+      Serial.println("WiFi lost");
+    }
+    else if (millis() - wifiDownSince >= WIFI_PATIENCE_MS) {
+      Serial.println("Restarting the radio");
+      WiFi.mode(WIFI_OFF);
+      delay(100);
+      WiFi.mode(WIFI_STA);
+      WiFi.begin();          // the network already stored
+      wifiDownSince = millis();
     }
 
     if (WiFi.status() == WL_CONNECTED) {
@@ -806,7 +915,7 @@ void scan_networks() {
 }
 
 void get_readings() {
-    sprintf(buffer, "%d\n", readCounter());
+    sprintf(buffer, "%lu\n", pendingReadings());   // vera assisted
     restServer.send(200, "text/plain", buffer);
 }
 
@@ -1026,6 +1135,7 @@ void setup() {
   app->addTimer(30*1000, checkConnection, "checkConnection");
 
   readConfigFile();
+  queueScan();   // vera assisted: after the file system is mounted
   WiFiManagerParameter pserver(SERVER_LABEL, "Server IP", server, 16);
 
   //set config save notify callback
